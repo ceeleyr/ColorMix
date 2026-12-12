@@ -30,24 +30,38 @@
       <div><label for="hex">HEX</label><input type="text" id="hex" maxlength="7" value="#1E6EC8"></div>
     </div>
 
+    <label>Ambil warna dari gambar</label>
+    <div class="imgpick" id="imgPick">
+      <div class="imgpick-drop" id="imgDrop">
+        <button class="btn" id="imgBtn" type="button">🖼 Pilih gambar</button>
+        <span class="muted">atau drag &amp; drop / paste (Ctrl+V) gambar di sini</span>
+      </div>
+      <div class="imgpick-stage" id="imgStage" hidden>
+        <canvas id="imgCanvas"></canvas>
+        <div class="imgpick-mark" id="imgMark" hidden></div>
+        <canvas class="imgpick-loupe" id="imgLoupe" width="99" height="99" hidden></canvas>
+      </div>
+      <div class="imgpick-tools" id="imgTools" hidden>
+        <span class="muted" id="imgHint">Klik atau geser di gambar untuk mengambil warna.</span>
+        <select id="imgSize" aria-label="Ukuran sampel">
+          <option value="1">1 piksel</option>
+          <option value="5" selected>Rata-rata 5×5</option>
+          <option value="15">Rata-rata 15×15</option>
+        </select>
+        <button class="btn" id="imgClear" type="button">Hapus</button>
+      </div>
+      <input type="file" id="imgFile" accept="image/*" hidden>
+    </div>
+
     <div class="slider-row"><b style="color:#e11d48">R</b><input type="range" id="rRange" min="0" max="255"><input type="number" id="rNum" min="0" max="255"></div>
     <div class="slider-row"><b style="color:#16a34a">G</b><input type="range" id="gRange" min="0" max="255"><input type="number" id="gNum" min="0" max="255"></div>
     <div class="slider-row"><b style="color:#2563eb">B</b><input type="range" id="bRange" min="0" max="255"><input type="number" id="bNum" min="0" max="255"></div>
 
-    <div class="row" style="margin-top:14px">
-      <div><label for="name">Nama warna</label><input type="text" id="name" maxlength="32" placeholder="mis. Biru Laut"></div>
-      <div>
-        <label for="vol">Volume</label>
-        <select id="vol">
-          <option value="100">100 ml</option>
-          <option value="250" selected>250 ml</option>
-          <option value="500">500 ml</option>
-          <option value="1000">1 liter</option>
-        </select>
-      </div>
+    <div style="margin-top:14px">
+      <label for="name">Nama warna</label><input type="text" id="name" maxlength="32" placeholder="mis. Biru Laut">
     </div>
 
-    <label>Estimasi komposisi cat</label>
+    <label>Perkiraan komposisi cat (mixer berhenti otomatis saat warna tercapai)</label>
     <div class="mix" id="mix"></div>
 
     <button class="btn primary" id="genBtn" style="width:100%">Buat QR Code</button>
@@ -94,7 +108,7 @@ function render() {
   if (document.activeElement !== $("hex")) $("hex").value = hex;
   $("swatch").style.background = hex;
   $("swatchLabel").textContent = `${hex}  ·  rgb(${r}, ${g}, ${b})`;
-  ColorMix.renderMix($("mix"), ColorMix.computeDose(r, g, b, Number($("vol").value)));
+  ColorMix.renderMix($("mix"), ColorMix.computeRatio(r, g, b));
 }
 
 for (const k of ["r", "g", "b"]) {
@@ -103,7 +117,104 @@ for (const k of ["r", "g", "b"]) {
 }
 $("picker").addEventListener("input", e => setRgb(ColorMix.hexToRgb(e.target.value)));
 $("hex").addEventListener("input", e => { const c = ColorMix.hexToRgb(e.target.value); if (c) setRgb(c); });
-$("vol").addEventListener("change", render);
+
+// ---------- Ambil warna dari gambar ----------
+// Gambar hanya diproses di browser, tidak diupload ke mana pun.
+const imgCv = $("imgCanvas"), imgCtx = imgCv.getContext("2d", { willReadFrequently: true });
+let imgPos = null; // titik sampel terakhir (piksel canvas)
+
+function loadImage(file) {
+  if (!file || !file.type.startsWith("image/")) return;
+  const img = new Image(), url = URL.createObjectURL(file);
+  img.onload = () => {
+    const scale = Math.min(1, 1200 / Math.max(img.naturalWidth, img.naturalHeight));
+    imgCv.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    imgCv.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    imgCtx.fillStyle = "#fff"; // area transparan dianggap putih
+    imgCtx.fillRect(0, 0, imgCv.width, imgCv.height);
+    imgCtx.drawImage(img, 0, 0, imgCv.width, imgCv.height);
+    URL.revokeObjectURL(url);
+    imgPos = null;
+    $("imgMark").hidden = true;
+    $("imgDrop").hidden = true; $("imgStage").hidden = false; $("imgTools").hidden = false;
+    $("imgHint").textContent = "Klik atau geser di gambar untuk mengambil warna.";
+  };
+  img.onerror = () => { URL.revokeObjectURL(url); alert("Gambar tidak bisa dibuka (format tidak didukung browser)."); };
+  img.src = url;
+}
+
+// Rata-rata n×n piksel di sekitar (x, y), supaya noise foto/JPEG tidak ikut terambil.
+function sampleImage({ x, y }) {
+  const n = Number($("imgSize").value), half = n >> 1;
+  const x0 = Math.max(0, x - half), y0 = Math.max(0, y - half);
+  const w = Math.min(imgCv.width, x + half + 1) - x0, h = Math.min(imgCv.height, y + half + 1) - y0;
+  const d = imgCtx.getImageData(x0, y0, w, h).data;
+  let r = 0, g = 0, b = 0;
+  for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
+  const px = d.length / 4;
+  return { r: ColorMix.clamp(r / px), g: ColorMix.clamp(g / px), b: ColorMix.clamp(b / px) };
+}
+
+function pickFromImage() {
+  if (!imgPos) return;
+  const c = sampleImage(imgPos), hex = ColorMix.rgbToHex(c.r, c.g, c.b), mark = $("imgMark");
+  setRgb(c);
+  mark.hidden = false;
+  mark.style.left = (imgPos.x + .5) / imgCv.width * 100 + "%";
+  mark.style.top = (imgPos.y + .5) / imgCv.height * 100 + "%";
+  mark.style.background = hex;
+  $("imgHint").textContent = "Terambil: " + hex;
+}
+
+function drawLoupe({ x, y }) {
+  const lp = $("imgLoupe"), ctx = lp.getContext("2d"), n = 11, cell = lp.width / n;
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = "#888"; ctx.fillRect(0, 0, lp.width, lp.height);
+  ctx.drawImage(imgCv, x - 5, y - 5, n, n, 0, 0, lp.width, lp.height);
+  ctx.strokeStyle = "#000"; ctx.strokeRect(5 * cell - .5, 5 * cell - .5, cell + 1, cell + 1);
+  ctx.strokeStyle = "#fff"; ctx.strokeRect(5 * cell + .5, 5 * cell + .5, cell - 1, cell - 1);
+  // di atas kursor; kalau mentok tepi atas, pindah ke bawah
+  const py = (y + .5) / imgCv.height * imgCv.clientHeight;
+  lp.style.left = (x + .5) / imgCv.width * 100 + "%";
+  lp.style.top = (py > 125 ? py - 118 : py + 20) + "px";
+  lp.hidden = false;
+}
+
+const imgPoint = (e) => {
+  const r = imgCv.getBoundingClientRect();
+  const at = (v, size, max) => Math.max(0, Math.min(max - 1, Math.floor(v / size * max)));
+  return { x: at(e.clientX - r.left, r.width, imgCv.width), y: at(e.clientY - r.top, r.height, imgCv.height) };
+};
+imgCv.addEventListener("pointerdown", e => {
+  if (e.button !== 0) return;
+  imgCv.setPointerCapture(e.pointerId);
+  imgPos = imgPoint(e); drawLoupe(imgPos); pickFromImage();
+});
+imgCv.addEventListener("pointermove", e => {
+  const p = imgPoint(e);
+  drawLoupe(p);
+  if (e.buttons & 1) { imgPos = p; pickFromImage(); }
+});
+for (const ev of ["pointerleave", "pointercancel"]) imgCv.addEventListener(ev, () => { $("imgLoupe").hidden = true; });
+imgCv.addEventListener("pointerup", e => { if (e.pointerType !== "mouse") $("imgLoupe").hidden = true; });
+
+$("imgSize").addEventListener("change", pickFromImage);
+$("imgBtn").addEventListener("click", () => $("imgFile").click());
+$("imgFile").addEventListener("change", e => { loadImage(e.target.files[0]); e.target.value = ""; });
+$("imgClear").addEventListener("click", () => {
+  imgPos = null;
+  $("imgDrop").hidden = false; $("imgStage").hidden = true; $("imgTools").hidden = true;
+});
+document.addEventListener("paste", e => {
+  const f = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith("image/"));
+  if (f) { e.preventDefault(); loadImage(f); }
+});
+$("imgPick").addEventListener("dragover", e => { e.preventDefault(); $("imgPick").classList.add("over"); });
+$("imgPick").addEventListener("dragleave", () => $("imgPick").classList.remove("over"));
+$("imgPick").addEventListener("drop", e => {
+  e.preventDefault(); $("imgPick").classList.remove("over");
+  loadImage(e.dataTransfer.files[0]);
+});
 
 function makeId() {
   const d = new Date();
@@ -138,7 +249,7 @@ function drawCard(order) {
   ctx.fillText(order.name || "Tanpa nama", margin + 80, y0 + 22);
   ctx.font = "15px ui-monospace, monospace"; ctx.fillStyle = "#444";
   ctx.fillText(`${hex}  RGB(${order.r},${order.g},${order.b})`, margin + 80, y0 + 44);
-  ctx.fillText(`${order.vol} ml · ${order.id}`, margin + 80, y0 + 64);
+  ctx.fillText(order.id, margin + 80, y0 + 64);
 }
 
 function show(order) {
@@ -154,7 +265,6 @@ $("genBtn").addEventListener("click", () => {
     id: makeId(),
     name: $("name").value.trim() || "Custom",
     r: state.r, g: state.g, b: state.b,
-    vol: Number($("vol").value),
   };
   show(order);
   saveHistory(order);
@@ -185,12 +295,12 @@ function renderHistory() {
   const h = loadHistory();
   $("historyEmpty").style.display = h.length ? "none" : "";
   $("history").innerHTML = h.map((o, i) =>
-    `<li data-i="${i}"><i style="background:${ColorMix.rgbToHex(o.r, o.g, o.b)}"></i>${o.name} · ${o.vol} ml<small>${o.id}</small></li>`).join("");
+    `<li data-i="${i}"><i style="background:${ColorMix.rgbToHex(o.r, o.g, o.b)}"></i>${o.name}<small>${o.id}</small></li>`).join("");
 }
 $("history").addEventListener("click", e => {
   const li = e.target.closest("li"); if (!li) return;
   const o = loadHistory()[li.dataset.i];
-  setRgb(o); $("name").value = o.name; $("vol").value = o.vol; render(); show(o);
+  setRgb(o); $("name").value = o.name; render(); show(o);
 });
 
 render();

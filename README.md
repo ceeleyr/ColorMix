@@ -5,7 +5,7 @@
  │ Web Generator│ ──────────────▶ │ Web Scanner   │ ─────────────────────▶ │  Node-RED │
  │ index.html   │   print / PNG   │ kamera laptop │ ◀── GET /api/status ── │           │
  └──────────────┘                 └───────────────┘                        └─────┬─────┘
-                                       MQTT colormix/order (dose ml) ┌───────────┤
+                                       MQTT colormix/order (RGB)     ┌───────────┤
                                                                      ▼           ▼
                                                               ┌──────────┐  ┌──────────┐   ┌─────────┐
                                                               │  ESP32   │  │ InfluxDB │──▶│ Grafana │
@@ -18,11 +18,11 @@
 
 | Path | Isi |
 |---|---|
-| `web/index.html` | Generator: pilih warna (picker/slider/preset), nama, volume → QR code (PNG/JSON/print) |
-| `web/scan.html` | Scanner: kamera laptop (jsQR), validasi, kirim ke Node-RED, tampilkan status ESP32 |
-| `web/common.js` | Helper bersama: validasi JSON + rumus RGB → takaran cat Merah/Hijau/Biru |
-| `node-red/data/flows.json` | Flow: API order/status, MQTT, InfluxDB, simulator ESP32 |
-| `esp32/ColorMixer/ColorMixer.ino` | Firmware ESP32 (3 pompa relay + stirrer + LED RGB) |
+| `web/index.html` | Generator: pilih warna (picker/slider/preset/**ambil dari gambar**), nama → QR code (PNG/JSON/print) |
+| `web/scan.html` | Scanner: kamera laptop (jsQR), validasi, kirim ke Node-RED, stop, status ESP32 live (berat, RGB, PI per pompa) |
+| `web/common.js` | Helper bersama: validasi JSON + perkiraan komposisi (%) cat Merah/Hijau/Biru |
+| `node-red/data/flows.json` | Flow: kirim order (warna target), stop, terima status/telemetry, InfluxDB, simulator ESP32 |
+| `esp32/ColorMixerPID/ColorMixerPID.ino` | Firmware ESP32-S3 (3 pompa + mixer MOSFET, TCS34725, load cell HX711) |
 | `grafana/provisioning/` | Datasource & dashboard Grafana otomatis |
 | `docker-compose.yml` | Mosquitto, Node-RED, InfluxDB 1.8, Grafana |
 
@@ -50,20 +50,18 @@ bukan lewat IP (untuk akses dari HP/laptop lain butuh HTTPS).
 ## Format JSON di QR code
 
 ```json
-{ "v": 1, "id": "CM-20261117-AB12", "name": "Biru Laut", "r": 30, "g": 110, "b": 200, "vol": 250 }
+{ "v": 1, "id": "CM-20261117-AB12", "name": "Biru Laut", "r": 30, "g": 110, "b": 200 }
 ```
 
-Node-RED menambahkan takaran pigmen lalu publish ke `colormix/order`:
+Node-RED memvalidasi lalu publish ke `colormix/order`:
 
 ```json
-{ "id": "CM-20261117-AB12", "name": "Biru Laut", "r": 30, "g": 110, "b": 200, "hex": "#1E6EC8",
-  "vol": 250, "dose": { "red": 22.1, "green": 80.9, "blue": 147.1 }, "ts": 1794916331162 }
+{ "id": "CM-20261117-AB12", "name": "Biru Laut", "r": 30, "g": 110, "b": 200, "hex": "#1E6EC8", "ts": 1794916331162 }
 ```
 
-**Rumus takaran** (3 cat dasar: Merah, Hijau, Biru): tiap cat diberi bagian sebanding dengan nilai R:G:B,
-`ml_merah = vol × R / (R+G+B)` (begitu juga hijau dan biru). RGB(0,0,0) dicampur rata.
-Rumus ini ada di `web/common.js` **dan** di function node Node-RED "Validate & hitung dosis",
-jadi kalau diubah, ubah keduanya.
+**Tanpa volume:** ESP32 closed-loop (sensor warna + satu PI per pompa) menyalakan pompa sampai error
+ketiga pompa masuk toleransi, lalu mengaduk 3 detik dan berhenti. Komposisi % di halaman web hanya perkiraan
+(sebanding R:G:B). QR lama yang masih berisi `vol` tetap diterima, field itu diabaikan.
 
 Keterbatasan: cat bercampur secara *subtraktif*, jadi mencampur merah, hijau, dan biru cenderung
 menghasilkan warna gelap/kecokelatan. Warna terang (putih, kuning muda) tidak bisa dibuat tanpa cat
@@ -73,57 +71,63 @@ putih. Rumus ini mengikuti rasio RGB; hasil fisiknya perlu dikalibrasi dengan sa
 
 | Topik | Arah | Payload |
 |---|---|---|
-| `colormix/order` | Node-RED → ESP32 | order + `dose` (ml) |
-| `colormix/status` | ESP32 → Node-RED (retained) | `{"device","state","order","progress","step","rssi"}`; `state` = idle / mixing / tuning / priming / done / error / offline (LWT) |
-| `colormix/cmd` | → ESP32 | `{"cmd":"stop"}` untuk berhenti darurat; perintah S3 lain lihat di bawah |
-| `colormix/telemetry` | ESP32-S3 → Node-RED | tiap 0.5 s saat TRIM: chroma target `tr/tg/tb`, terukur `yr/yg/yb`, RGB sensor `mr/mg/mb`, ml trim `ur/ug/ub`, `err` |
-| `colormix/tune` | ESP32-S3 → Node-RED | hasil Cohen-Coon `{"type":"tune","pump","K","tau","theta","kp","Ti","Td","curve":[..]}` atau `{"type":"info",...}` |
+| `colormix/order` | Node-RED → ESP32 | order `{"id","name","r","g","b","hex","ts"}` + `"cont":true` untuk melanjutkan campuran |
+| `colormix/status` | ESP32 → Node-RED (retained) | `{"device","state","order","progress","step","weight","rssi","white"}` + `error` kalau ada; `state` = idle / mixing / done / error / offline (LWT) |
+| `colormix/cmd` | Node-RED → ESP32 | `{"cmd":"stop"}` |
+| `colormix/telemetry` | ESP32 → Node-RED | tiap ≥ 0.5 s saat mixing: RGB target `tr/tg/tb`, RGB sensor `mr/mg/mb`, error pompa `er/eg/eb`, pulsa pompa `ur/ug/ub` (ms), total nyala pompa `dr/dg/db` (ms), berat `wt` (g), jarak warna `err`, `phase` |
 
-API Node-RED: `POST /api/order` → 200 ok, 400 invalid, 409 `busy` (mixer sedang jalan/tuning) atau
-`duplicate` (QR sudah pernah diproses; scanner menawarkan kirim ulang). `GET /api/status` → status ESP32 terakhir.
+API Node-RED: `POST /api/order` → 200 ok, 400 invalid, 409 `busy` (mixer sedang jalan) atau
+`duplicate` (QR sudah pernah diproses; scanner menawarkan kirim ulang). `POST /api/stop` → hentikan mixer.
+`GET /api/status` → status + telemetry + hasil mixing (`result`) terakhir.
 
-## ESP32-S3 + sensor warna + PID Cohen-Coon (`esp32/ColorMixerS3`)
+## Firmware ESP32-S3 (`esp32/ColorMixerPID`)
 
-Versi closed-loop: sensor warna (TCS34725 atau TCS3200) mengukur campuran, lalu satu PID per pompa
-memutuskan pompa **Merah/Hijau/Biru** mana yang perlu ditambah dan berapa ml.
+1. Order masuk → mixer mengaduk 2 detik, lalu **auto-kalibrasi putih**: rata-rata 20 bacaan sensor jadi acuan
+   putih (255) untuk order itu. Wadah harus berisi **cat putih saja**. Kalau bacaannya terlalu gelap, terlalu
+   terang, atau berwarna, order berhenti dengan error dan pompa tidak menyala. Setelah itu tiga kontroler PI independen (`piRed`, `piGreen`, `piBlue`) jalan.
+   Tombol **Lanjutkan campuran** di scanner mengirim ulang order terakhir dengan `"cont": true`: ESP32 hanya
+   mengaduk 2 detik lalu lanjut memakai acuan putih terakhir (tersimpan di flash). Isi wadah jangan diganti.
+2. Tiap siklus, dihitung kombinasi cat merah/hijau/biru yang paling mendekatkan warna ke target, memakai tabel
+   `ABSORB` (seberapa banyak tiap cat menurunkan R, G, B). Hasilnya jadi error tiap pompa; pompa yang tidak
+   membuat warna lebih dekat error-nya 0.
+   Error > toleransi (7) → pompa menyala satu pulsa 40–400 ms; error ≤ 7 → pompa diam.
+   Pompa menyala bergantian dengan jeda 1.5 detik.
+3. Ketiga error ≤ 7 lima kali berturut-turut → aduk akhir 3 detik → `done`.
+4. Berat dipantau lewat HX711 selama mixing, hanya untuk monitoring (tidak menghentikan proses).
 
-1. **BASE**: tuang 80% takaran dari Node-RED. **PREMIX**: aduk 8 s.
-2. **TRIM**: pengaduk jalan, sensor dibaca tiap 100 ms. Error per channel = chroma target − terukur,
-   dengan chroma = R/(R+G+B). PID → total ml tambahan per pompa; pompa yang paling kurang dinyalakan per pulsa ≤ 2 ml.
-3. **DONE** saat semua error < 1% selama 4 s, atau jatah koreksi (20% + `OVERFILL` 10%) habis, atau timeout.
+Semua kalibrasi ada di sketch, **bukan** di Node-RED: referensi putih (`WHITE_R/G/B`, pembanding auto-kalibrasi), load cell
+(`calibration_factor`), dan tuning PI (`Kp`, `Ki`, `tolerance` per pompa). Load cell di-tare otomatis saat boot.
 
-Cara pakai (tombol inject sudah ada di Node-RED, bagian ⑤):
+Kalau **ganti cat**, ukur ulang `ABSORB` di sketch: jalankan satu pompa dari cat putih, catat turunnya R, G, B,
+lalu bagi dengan yang terbesar. Kalau toleransi berubah, sesuaikan `PI_TOLERANCE` di `web/scan.html` dan garis
+toleransi di Grafana.
 
-| Langkah | Perintah `colormix/cmd` | Keterangan |
-|---|---|---|
-| Kalibrasi sensor | `{"cmd":"calwhite"}` lalu `{"cmd":"calblack"}` | sensor menghadap kertas putih, lalu hitam/gelap |
-| Isi selang pompa | `{"cmd":"prime","pump":"red","ms":3000}` | supaya takaran pertama tidak kosong |
-| Tuning Cohen-Coon | `{"cmd":"tune","pump":"red","ml":5,"vol":250,"ms":20000}` | gelas berisi ±250 ml campuran; ulangi untuk green & blue |
-| Isi model manual | `{"cmd":"model","pump":"red","K":0.0024,"vol":250,"tau":3,"theta":1.5}` | kalau uji step dilakukan sendiri |
-| Lihat parameter | `{"cmd":"info"}` | hasil muncul di debug Node-RED |
+Board: **ESP32S3 Dev Module** (core 3.x). Library: PubSubClient, ArduinoJson 7, Adafruit TCS34725, HX711.
+Pin: pompa merah/hijau/biru 4/7/6, mixer 17, I2C SDA 9 / SCL 8, HX711 DOUT 12 / SCK 11.
 
-Rumus Cohen-Coon yang dipakai (r = θ/τ): `Kp = (1/K)(1/r)(4/3 + r/4)`, `Ti = θ(32+6r)/(13+8r)`,
-`Td = 4θ/(11+2r)`, dengan τ dan θ dari metode dua titik (t28, t63). Gain dikali `DETUNE = 0.5`
-karena cat yang sudah tertuang tidak bisa diambil lagi (overshoot tidak bisa dikoreksi).
-Parameter tersimpan di flash (Preferences), jadi tidak hilang saat ESP32 restart.
+## Hasil mixing & alasan berhenti
 
-Board: **ESP32S3 Dev Module**, *USB CDC On Boot: Enabled*. Library: PubSubClient, ArduinoJson 7,
-**Adafruit TCS34725** (kalau pakai TCS3200: set `USE_TCS34725 0`, tidak perlu library ini).
-Pin default: pompa 4/5/6, pengaduk 7, I2C SDA 8 / SCL 9 (TCS3200: S0–S3 10–13, OUT 14), LED 15/16/17.
+Setiap mixer berhenti, scanner memunculkan pop-up berisi hasil dan alasannya; riwayatnya ada di Grafana (dihitung node
+*Simpan status + alasan berhenti*):
 
-## ESP32 biasa, open-loop (`esp32/ColorMixer`)
+| Hasil | Kapan |
+|---|---|
+| Berhasil | `done` dan jarak warna akhir ≤ 20 (`DIST_OK` di node tersebut) |
+| Selesai, tapi warna belum sesuai | `done`, tapi jarak warna akhir > 20 |
+| Dihentikan manual | perintah stop |
+| Gagal | ESP32 melaporkan error, atau restart di tengah mixing |
+| Koneksi terputus / tidak diketahui | ESP32 offline saat mixing; firmware tetap jalan walau MQTT putus |
 
-1. Arduino IDE: board **ESP32 Dev Module** (core 2.x/3.x), install library **PubSubClient** dan **ArduinoJson 7**.
-2. Edit bagian `CONFIG` di `ColorMixer.ino`: WiFi, `MQTT_HOST` = IP laptop (`ipconfig`), pin relay, `ML_PER_SEC`.
-3. **Kalibrasi pompa:** nyalakan tiap pompa 10 detik, ukur ml-nya, lalu isi `ML_PER_SEC = ml / 10`.
-4. Izinkan port 1883 di Windows Firewall (ESP32 dan laptop harus di jaringan WiFi yang sama).
-
-Default pin: pompa Merah/Hijau/Biru = 25/26/27, stirrer = 19, LED RGB = 16/17/18, relay active-LOW.
+**Warning pompa:** kalau satu pompa sudah menyala ≥ 5 kali dan ≥ 1 detik total tapi sumbangan warnanya < 3,
+scanner menampilkan peringatan (cat habis, selang kosong/tersumbat, pompa macet). Mixing tidak dihentikan.
+Batasnya `MIN_PULSES`, `MIN_DOSE_MS`, `MIN_EFFECT` di node *Telemetry -> Influx*. Untuk mencobanya di simulator,
+ubah `DEAD` di node *Simulasi mixing*.
 
 ## Demo tanpa ESP32
 
 Di Node-RED editor, buka tab **Simulator ESP32** → double-click tab → *Enabled* → Deploy.
-Simulator membalas setiap order dengan status mixing → done → idle. Matikan lagi saat ESP32 asli dipakai.
+Simulator membalas setiap order dengan status mixing → done → idle, lengkap dengan berat dan
+telemetry PI, dan juga bereaksi ke tombol Stop. Matikan lagi saat ESP32 asli dipakai.
 
 Tes manual dengan CLI:
 
@@ -134,7 +138,7 @@ docker exec colormix-mosquitto mosquitto_pub -r -t colormix/status -m '{"device"
 
 ## Dashboard Grafana
 
-Total order, total ml, status ESP32, progress, RSSI WiFi, grafik R/G/B per order,
-total pigmen terpakai, tabel order terbaru, riwayat progress, grafik PID (chroma target vs terukur,
-ml trim per pompa), dan tabel hasil tuning Cohen-Coon. Dashboard bisa diedit di UI.
+Total order, order selesai, status ESP32, progress, **total berat**, RSSI WiFi; grafik PI per pompa
+(error + garis toleransi, pulsa ms), RGB target vs sensor, riwayat berat, jarak warna; tabel hasil mixing + alasan berhenti; tabel order
+terbaru, riwayat progress, dan R/G/B per order. Dashboard bisa diedit di UI.
 Kalau mau permanen, export JSON-nya ke `grafana/provisioning/dashboards/colormix.json`.

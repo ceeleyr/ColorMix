@@ -45,7 +45,6 @@
       <dt>ID</dt><dd id="oId">—</dd>
       <dt>Nama</dt><dd id="oName">—</dd>
       <dt>RGB</dt><dd id="oRgb">—</dd>
-      <dt>Volume</dt><dd id="oVol">—</dd>
     </dl>
     <div class="mix" id="mix"></div>
 
@@ -59,6 +58,30 @@
     <div class="status" id="espStatus"><span class="dot"></span>Menunggu data…</div>
     <div class="progress"><div id="espProg"></div></div>
     <p class="muted" id="espDetail"></p>
+    <div class="status result" id="result" role="status" hidden><b id="resTitle"></b><div id="resReason"></div><small class="muted" id="resMeta"></small></div>
+
+    <div class="status warn" id="pumpWarn" role="alert" hidden></div>
+
+    <div class="weight">
+      <small class="muted">Total berat</small>
+      <div class="weight-val"><b id="wtVal">—</b> <span class="muted" id="wtNote"></span></div>
+    </div>
+    <div id="live" hidden style="margin:10px 0 14px">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div><small class="muted">Target</small>
+          <div id="liveTarget" style="height:44px;border-radius:8px;border:1px solid #ccc"></div>
+          <code id="liveTargetTxt"></code></div>
+        <div><small class="muted">Sekarang (sensor)</small>
+          <div id="liveNow" style="height:44px;border-radius:8px;border:1px solid #ccc"></div>
+          <code id="liveNowTxt"></code></div>
+      </div>
+      <p class="muted" id="liveErr" style="margin:6px 0 12px"></p>
+      <small class="muted">PI per pompa (garis = batas toleransi)</small>
+      <div id="pumps"></div>
+    </div>
+    <button class="btn" id="contBtn" style="width:100%;margin-bottom:10px" disabled>▶ Lanjutkan campuran (tanpa kalibrasi ulang)</button>
+    <button class="btn" id="stopBtn" style="width:100%;background:#dc2626;border-color:#dc2626;color:#fff">⏹ Stop Mixer</button>
+    <div class="status" id="stopStatus" hidden></div>
 
     <details style="margin-top:14px">
       <summary class="muted">Pengaturan server</summary>
@@ -67,6 +90,22 @@
     </details>
   </section>
 </main>
+
+<!-- Pop-up saat mixer berhenti -->
+<dialog id="popup" aria-labelledby="popTitle">
+  <small class="muted">Mixer berhenti</small>
+  <h2 id="popTitle"></h2>
+  <p id="popReason"></p>
+  <div class="pop-colors" id="popColors">
+    <div><small class="muted">Target</small><div class="pop-sw" id="popTarget"></div><code id="popTargetTxt"></code></div>
+    <div><small class="muted">Hasil akhir (sensor)</small><div class="pop-sw" id="popLast"></div><code id="popLastTxt"></code></div>
+  </div>
+  <p class="muted" id="popMeta"></p>
+  <form method="dialog" class="btns">
+    <button class="btn primary" style="flex:1" autofocus>Tutup</button>
+    <button class="btn" id="popCont" value="cont" style="flex:1">▶ Lanjutkan campuran</button>
+  </form>
+</dialog>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -171,8 +210,7 @@ function onDecoded(raw) {
   $("oId").textContent = o.id;
   $("oName").textContent = o.name || "-";
   $("oRgb").textContent = `${o.r}, ${o.g}, ${o.b}`;
-  $("oVol").textContent = o.vol + " ml";
-  ColorMix.renderMix($("mix"), ColorMix.computeDose(o.r, o.g, o.b, o.vol));
+  ColorMix.renderMix($("mix"), ColorMix.computeRatio(o.r, o.g, o.b));
   setStatus($("scanStatus"), "✔ QR valid terbaca: " + o.id, "ok");
   $("sendBtn").disabled = false;
   $("sendStatus").hidden = true;
@@ -208,20 +246,161 @@ async function send(force = false) {
 }
 $("sendBtn").addEventListener("click", () => send());
 
+// ---------- Lanjutkan campuran ----------
+// Kirim ulang target terakhir dengan cont:true. ESP32 tidak kalibrasi ulang, jadi isi wadah jangan diganti.
+let contOrder = null; // order terakhir yang dikirim; kalau server tidak ingat, pakai hasil scan
+async function sendContinue() {
+  const o = contOrder;
+  if (!o) return;
+  $("contBtn").disabled = true;
+  setStatus($("sendStatus"), "Mengirim…");
+  try {
+    const res = await fetch(api("/api/order"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...o, cont: true, force: true }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) setStatus($("sendStatus"), "Ditolak (" + res.status + "): " + (body.error || res.statusText), "err");
+    else if (body.warning) setStatus($("sendStatus"), "⚠ Terkirim, tapi " + body.warning, "warn");
+    else setStatus($("sendStatus"), "✔ Melanjutkan campuran ke RGB " + [o.r, o.g, o.b].join(", ") + " (" + o.id + ").", "ok");
+  } catch (e) {
+    setStatus($("sendStatus"), "Gagal menghubungi Node-RED: " + e.message, "err");
+  }
+  // tombol aktif lagi lewat pollStatus()
+}
+$("contBtn").addEventListener("click", sendContinue);
+$("popup").addEventListener("close", () => {
+  if ($("popup").returnValue === "cont") sendContinue();
+  $("popup").returnValue = "";
+});
+
+// ---------- Emergency stop ----------
+$("stopBtn").addEventListener("click", async () => {
+  $("stopBtn").disabled = true;
+  try {
+    const res = await fetch(api("/api/stop"), { method: "POST" });
+    if (res.ok) setStatus($("stopStatus"), "⏹ Perintah STOP terkirim ke mixer.", "ok");
+    else setStatus($("stopStatus"), "Gagal kirim STOP (" + res.status + ")", "err");
+  } catch (e) {
+    setStatus($("stopStatus"), "Gagal menghubungi Node-RED: " + e.message, "err");
+  } finally {
+    $("stopBtn").disabled = false;
+  }
+});
+
 // ---------- ESP32 status polling ----------
+// Samakan dengan ColorMixerPID.ino: tolerance di piRed/piGreen/piBlue
+const STEPS = { calibrate: "kalibrasi putih", stir: "aduk awal (lanjutan)", red: "pompa merah", green: "pompa hijau", blue: "pompa biru", post_mix: "aduk akhir" };
+const PI_TOLERANCE = 7;
+const ERR_SCALE = 100; // nilai penuh bar
+
+$("pumps").innerHTML = ColorMix.PIGMENTS.map(p =>
+  `<div class="pump" data-k="${p.key[0]}"><span><i style="background:${p.color}"></i>${p.name}</span>
+     <div class="meter"><div style="background:${p.color}"></div><i style="left:${PI_TOLERANCE / ERR_SCALE * 100}%"></i></div>
+     <code></code><small></small></div>`).join("");
+
+// Pompa menyala bergantian: s.step = pompa yang sedang giliran, sisanya menunggu.
+function renderPumps(t, mixing, step) {
+  for (const row of $("pumps").children) {
+    const err = t["e" + row.dataset.k], pulse = t["u" + row.dataset.k];
+    const known = typeof err === "number";
+    row.querySelector(".meter div").style.width = known ? Math.min(100, err / ERR_SCALE * 100) + "%" : "0";
+    row.querySelector("code").textContent = known ? "error " + err.toFixed(0) : "—";
+    row.querySelector("small").textContent = t.warn && t.warn["rgb".indexOf(row.dataset.k)] ? "⚠ tidak naik"
+      : known && err <= PI_TOLERANCE ? "✔ dalam toleransi"
+      : !mixing ? "✖ belum tercapai" : pulse > 0 ? (step && step[0] === row.dataset.k ? `● pulsa ${pulse} ms` : `antre ${pulse} ms`) : "diam";
+  }
+}
+
+// Hasil mixing terakhir (dihitung Node-RED): berhasil atau tidak, dan kenapa berhenti.
+const resultTitle = (r) => (r.ok === true ? "✔ " : r.ok === false ? "✖ " : "⚠ ") + r.title;
+const resultClass = (r) => r.ok === true ? "ok" : r.ok === false ? "err" : "warn";
+const resultMeta = (r) => ["Order " + r.order, typeof r.duration === "number" && "durasi " + r.duration + " detik",
+  typeof r.weight === "number" && "berat " + r.weight.toFixed(1) + " g",
+  "jam " + new Date(r.ts).toLocaleTimeString("id-ID")].filter(Boolean).join(" · ");
+
+function renderResult(r) {
+  $("result").hidden = !r;
+  if (!r) { if ($("popup").open) $("popup").close(); return; } // mixing jalan (lagi)
+  $("result").className = "status result " + resultClass(r);
+  $("resTitle").textContent = resultTitle(r);
+  $("resReason").textContent = r.reason;
+  $("resMeta").textContent = resultMeta(r);
+  showPopup(r);
+}
+
+// Muncul sekali per kejadian; hasil lama (> 10 menit) tidak dimunculkan lagi saat halaman dibuka.
+const PKEY = "colormix.popupSeen";
+let popupSeen = 0;
+try { popupSeen = Number(localStorage.getItem(PKEY)) || 0; } catch {}
+function showPopup(r) {
+  if (r.ts === popupSeen) return;
+  popupSeen = r.ts;
+  try { localStorage.setItem(PKEY, r.ts); } catch {}
+  if (Date.now() - r.ts > 10 * 60 * 1000) return;
+  $("popup").className = resultClass(r);
+  $("popTitle").textContent = resultTitle(r);
+  $("popReason").textContent = r.reason;
+  $("popMeta").textContent = resultMeta(r);
+  $("popCont").hidden = r.code === "offline" || !contOrder;
+  $("popColors").hidden = !r.target;
+  if (r.target) for (const [id, c] of [["popTarget", r.target], ["popLast", r.last]]) {
+    $(id).style.background = ColorMix.rgbToHex(...c);
+    $(id + "Txt").textContent = c.join(", ");
+  }
+  if (!$("popup").open) $("popup").showModal();
+}
+
+// Telemetry (tiap 0.5 s) lebih baru dari status (tiap 2 s) selama mixing; pakai yang terakhir datang.
+function renderWeight(s) {
+  const t = s.tele || {};
+  const w = typeof t.wt === "number" && (typeof s.weight !== "number" || t.ts > s.ts) ? t.wt : s.weight;
+  const known = typeof w === "number";
+  $("wtVal").textContent = known ? w.toFixed(1) + " g" : "—";
+  $("wtNote").textContent = !known ? "belum ada data" : s.state !== "mixing" ? "pengukuran terakhir" : "";
+}
+
 async function pollStatus() {
   try {
     const res = await fetch(api("/api/status"));
     const s = await res.json();
     const st = s.state || "unknown";
-    const cls = st === "offline" || st === "unknown" ? "off" : ["mixing", "tuning", "priming"].includes(st) ? "busy" : "on";
+    const cls = st === "offline" || st === "unknown" ? "off" : st === "mixing" ? "busy" : "on";
     const age = s.ts ? Math.round((Date.now() - s.ts) / 1000) : null;
     $("espStatus").className = "status";
     $("espStatus").innerHTML = `<span class="dot ${cls}"></span><b>${st.toUpperCase()}</b>` +
       (s.device ? ` · ${s.device}` : "") + (age !== null ? ` · ${age}s lalu` : "");
     $("espProg").style.width = (s.progress || 0) + "%";
-    $("espDetail").textContent = [s.order && "Order: " + s.order, s.step && "Langkah: " + s.step,
-                                  s.rssi && "WiFi: " + s.rssi + " dBm"].filter(Boolean).join(" · ");
+    $("espDetail").textContent = [s.order && "Order: " + s.order, s.step && "Langkah: " + (STEPS[s.step] || s.step),
+                                  Array.isArray(s.white) && "Acuan putih: " + s.white.join("/"),
+                                  s.rssi && "WiFi: " + s.rssi + " dBm", s.error && "Info: " + s.error].filter(Boolean).join(" · ");
+
+    contOrder = s.lastOrder || order;
+    $("contBtn").disabled = !contOrder || !["idle", "done", "error"].includes(st);
+    $("contBtn").title = contOrder ? `Order ${contOrder.id} · target RGB ${contOrder.r}, ${contOrder.g}, ${contOrder.b}` : "Belum ada order";
+    renderWeight(s);
+    renderResult(s.result);
+
+    // RGB live dari sensor (telemetry ESP32), tampil saat order yang sama sedang/selesai mixing
+    const t = s.tele;
+    const showLive = t && typeof t.mr === "number" && (s.result ? t.order === s.result.order : ["mixing", "done"].includes(st) && (!s.order || t.order === s.order));
+    $("live").hidden = !showLive;
+    if (showLive) {
+      $("liveTarget").style.background = ColorMix.rgbToHex(t.tr, t.tg, t.tb);
+      $("liveTargetTxt").textContent = `${t.tr}, ${t.tg}, ${t.tb}`;
+      $("liveNow").style.background = ColorMix.rgbToHex(t.mr, t.mg, t.mb);
+      $("liveNowTxt").textContent = `${t.mr}, ${t.mg}, ${t.mb}`;
+      $("liveErr").textContent = typeof t.err === "number"
+        ? `Jarak warna ke target: ${t.err.toFixed(1)}` + (st === "mixing" && t.phase === "post_mix" ? " · pengadukan akhir 3 detik" : "")
+        : "";
+      renderPumps(t, st === "mixing", s.step);
+    }
+    const stuck = showLive && st === "mixing" ? ColorMix.PIGMENTS.filter((p, i) => t.warn && t.warn[i]) : [];
+    $("pumpWarn").hidden = !stuck.length;
+    $("pumpWarn").textContent = stuck.map(p =>
+      `⚠ Pompa ${p.name.toLowerCase()} sudah menyala total ${(t["d" + p.key[0]] / 1000).toFixed(1)} detik, tapi warnanya tidak naik.`).join(" ") +
+      " Cek: cat habis, selang kosong atau tersumbat, atau pompa tidak berputar.";
   } catch {
     $("espStatus").innerHTML = `<span class="dot off"></span>Node-RED tidak terjangkau`;
   }

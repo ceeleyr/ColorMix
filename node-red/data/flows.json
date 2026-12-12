@@ -90,8 +90,8 @@
     "id": "validate",
     "type": "function",
     "z": "tab_main",
-    "name": "Validate & hitung dosis",
-    "func": "// Input: msg.payload = JSON dari QR (dikirim halaman scanner)\nconst o = msg.payload || {};\nconst bad = (code, status, error) => {\n  msg.statusCode = status;\n  msg.payload = { ok: false, code, error };\n  return [null, null, msg];\n};\n\nif (o.v !== 1) return bad(\"invalid\", 400, \"Versi format (v) harus 1\");\nif (typeof o.id !== \"string\" || !o.id || o.id.length > 64) return bad(\"invalid\", 400, \"Field id tidak valid\");\nfor (const k of [\"r\", \"g\", \"b\"]) {\n  if (!Number.isInteger(o[k]) || o[k] < 0 || o[k] > 255) return bad(\"invalid\", 400, \"Nilai \" + k + \" harus integer 0-255\");\n}\nif (typeof o.vol !== \"number\" || o.vol <= 0 || o.vol > 5000) return bad(\"invalid\", 400, \"Volume harus 1-5000 ml\");\n\nconst esp = flow.get(\"espStatus\") || {};\nif ([\"mixing\", \"tuning\", \"priming\"].includes(esp.state)) return bad(\"busy\", 409, \"Mixer sedang sibuk (\" + esp.state + (esp.order ? \" order \" + esp.order : \"\") + \")\");\n\nconst done = flow.get(\"processedIds\") || [];\nif (done.includes(o.id) && !o.force) return bad(\"duplicate\", 409, \"Order sudah pernah diproses\");\n\n// RGB -> takaran cat dasar Merah, Hijau, Biru (ml), sebanding dengan nilai R:G:B.\n// Sama dengan computeDose() di web/common.js\nlet sum = o.r + o.g + o.b;\nconst parts = sum > 0 ? { red: o.r, green: o.g, blue: o.b } : { red: 1, green: 1, blue: 1 };\nif (sum === 0) sum = 3;   // RGB(0,0,0): campur rata (hasilnya gelap)\nconst dose = {};\nfor (const p in parts) dose[p] = Math.round(parts[p] / sum * o.vol * 10) / 10;\n\nconst hex = \"#\" + [o.r, o.g, o.b].map(v => v.toString(16).padStart(2, \"0\")).join(\"\").toUpperCase();\nconst order = {\n  id: o.id,\n  name: String(o.name || \"Custom\").slice(0, 32),\n  r: o.r, g: o.g, b: o.b, hex: hex,\n  vol: o.vol,\n  dose: dose,\n  ts: Date.now()\n};\nflow.set(\"processedIds\", [o.id].concat(done.filter(x => x !== o.id)).slice(0, 200));\n\n// 1) ke ESP32\nconst mqttMsg = { topic: \"colormix/order\", payload: order };\n// 2) ke InfluxDB: [fields, tags]\nconst influxMsg = { payload: [{\n  r: o.r, g: o.g, b: o.b, vol: o.vol,\n  red_ml: dose.red, green_ml: dose.green, blue_ml: dose.blue,\n  name: order.name, hex: hex, order_id: o.id\n}, { source: \"scanner\" }] };\n// 3) balasan HTTP ke scanner\nmsg.statusCode = 200;\nmsg.payload = { ok: true, order: order };\nif (!esp.state || esp.state === \"offline\") {\n  msg.payload.warning = \"ESP32 sedang offline - order tetap dipublish, tapi mungkin tidak diterima\";\n}\nreturn [mqttMsg, influxMsg, msg];",
+    "name": "Validasi order",
+    "func": "// Input: msg.payload = JSON dari QR (dikirim halaman scanner)\n// Tanpa volume: ESP32 closed-loop (sensor warna + PI per pompa) jalan sampai warna target tercapai.\nconst o = msg.payload || {};\nconst bad = (code, status, error) => {\n  msg.statusCode = status;\n  msg.payload = { ok: false, code, error };\n  return [null, null, msg];\n};\n\nif (o.v !== 1) return bad(\"invalid\", 400, \"Versi format (v) harus 1\");\nif (typeof o.id !== \"string\" || !o.id || o.id.length > 64) return bad(\"invalid\", 400, \"Field id tidak valid\");\nfor (const k of [\"r\", \"g\", \"b\"]) {\n  if (!Number.isInteger(o[k]) || o[k] < 0 || o[k] > 255) return bad(\"invalid\", 400, \"Nilai \" + k + \" harus integer 0-255\");\n}\n\nconst esp = flow.get(\"espStatus\") || {};\nif (esp.state === \"mixing\") return bad(\"busy\", 409, \"Mixer sedang sibuk (\" + esp.state + (esp.order ? \" order \" + esp.order : \"\") + \")\");\n\nconst done = flow.get(\"processedIds\") || [];\nif (done.includes(o.id) && !o.force) return bad(\"duplicate\", 409, \"Order sudah pernah diproses\");\n\nconst hex = \"#\" + [o.r, o.g, o.b].map(v => v.toString(16).padStart(2, \"0\")).join(\"\").toUpperCase();\nconst order = {\n  id: o.id,\n  name: String(o.name || \"Custom\").slice(0, 32),\n  r: o.r, g: o.g, b: o.b, hex: hex,\n  ts: Date.now()\n};\n// cont = lanjutkan campuran yang ada di wadah: ESP32 melewati kalibrasi putih, pakai acuan terakhir\nif (o.cont === true) order.cont = true;\nflow.set(\"lastOrder\", { v: 1, id: order.id, name: order.name, r: o.r, g: o.g, b: o.b });\nflow.set(\"processedIds\", [o.id].concat(done.filter(x => x !== o.id)).slice(0, 200));\n\nflow.set(\"pendingOrder\", { id: o.id, name: order.name });\n\n// 1) ke ESP32\nconst mqttMsg = { topic: \"colormix/order\", payload: order };\n// 2) ke InfluxDB: [fields, tags]\nconst influxMsg = { payload: [{\n  r: o.r, g: o.g, b: o.b,\n  name: order.name, hex: hex, order_id: o.id\n}, { source: order.cont ? \"lanjutan\" : \"scanner\" }] };\n// 3) balasan HTTP ke scanner\nmsg.statusCode = 200;\nmsg.payload = { ok: true, order: order };\nif (!esp.state || esp.state === \"offline\") {\n  msg.payload.warning = \"ESP32 sedang offline - order tetap dipublish, tapi mungkin tidak diterima\";\n}\nreturn [mqttMsg, influxMsg, msg];",
     "outputs": 3,
     "timeout": 0,
     "noerr": 0,
@@ -218,9 +218,9 @@
     "id": "saveStatus",
     "type": "function",
     "z": "tab_main",
-    "name": "Simpan status ESP32",
-    "func": "// Input: status dari ESP32 di topic colormix/status\nconst s = (msg.payload && typeof msg.payload === \"object\") ? msg.payload : {};\ns.ts = Date.now();\nflow.set(\"espStatus\", s);\n\nconst codes = { offline: 0, idle: 1, mixing: 2, done: 3, tuning: 4, priming: 5, error: -1 };\nconst state = String(s.state || \"unknown\");\nmsg.payload = [{\n  state: state,\n  state_code: state in codes ? codes[state] : -2,\n  progress: Number(s.progress) || 0,\n  rssi: Number(s.rssi) || 0,\n  order_id: String(s.order || \"\")\n}, { device: String(s.device || \"esp32\") }];\nreturn msg;",
-    "outputs": 1,
+    "name": "Simpan status + alasan berhenti",
+    "func": "// Input: status dari ESP32 di topic colormix/status\nconst s = (msg.payload && typeof msg.payload === \"object\") ? msg.payload : {};\ns.ts = Date.now();\nflow.set(\"espStatus\", s);\n\n// ---------- Kenapa mixer berhenti, dan berhasil atau tidak? ----------\n// \"done\" dari firmware hanya berarti error ketiga pompa masuk toleransi, jadi jarak warna\n// akhir ke target dicek lagi di sini. <= DIST_OK dianggap berhasil. Ini hanya untuk info,\n// tidak memengaruhi kapan mixer berhenti.\nconst DIST_OK = 20;\nlet resultMsg = null;\nlet run = flow.get(\"run\");   // mixing yang sedang dipantau\n\n// ok: true = berhasil, false = gagal, null = tidak diketahui\nconst finish = (id, code, ok, title, reason, final = true) => {\n  const t = flow.get(\"espTele\") || {};\n  const stuck = t.order === id ? [\"merah\", \"hijau\", \"biru\"].filter((_, i) => (t.warn || [])[i]) : [];\n  if (stuck.length) reason += \" Peringatan: pompa \" + stuck.join(\" & \") + \" sudah menyala tapi warnanya tidak naik, cek cat dan selangnya.\";\n  const r = { order: id, code, ok, title, reason, ts: s.ts };\n  if (run && run.id === id) r.duration = Math.round((s.ts - run.start) / 1000);\n  if (t.order === id && typeof t.err === \"number\") {\n    r.dist = Math.round(t.err * 10) / 10;\n    r.target = [t.tr, t.tg, t.tb];\n    r.last = [t.mr, t.mg, t.mb];\n  }\n  if (typeof s.weight === \"number\") r.weight = s.weight;\n  flow.set(\"lastResult\", r);\n  if (!final) return;\n  flow.set(\"run\", undefined);\n  flow.set(\"pendingOrder\", undefined);\n  const rf = { order_id: id, hasil: title, alasan: reason };\n  for (const k of [\"dist\", \"weight\", \"duration\"]) if (k in r) rf[k] = r[k];\n  resultMsg = { payload: [rf, { code }] };\n};\n\n// Error pompa kecil tapi warna masih jauh: sisa selisihnya tidak bisa dikejar dengan cat yang ada.\nconst why = (t) => {\n  const names = [\"merah\", \"hijau\", \"biru\"], x = [t.mr - t.tr, t.mg - t.tg, t.mb - t.tb];\n  const pick = (fn) => names.filter((_, i) => fn(x[i])).join(\" & \");\n  const bright = pick(v => v > 7), dark = pick(v => v < -7);\n  if (!bright) return \"Campuran sudah lebih gelap dari target di channel \" + dark + \", dan cat yang sudah masuk tidak bisa dikurangi.\";\n  return \"Channel \" + bright + \" masih terlalu terang\" + (dark ? \" dan \" + dark + \" sudah terlalu gelap\" : \"\") +\n    \", tapi menambah cat merah, hijau, atau biru tidak membuat warnanya lebih dekat ke target.\";\n};\n\nif (s.state === \"mixing\") {\n  if (!run || run.id !== s.order) {\n    run = { id: String(s.order || \"\"), start: s.ts };\n    flow.set(\"pumpedOrder\", undefined);\n    flow.set(\"pumpCheck\", undefined);\n  }\n  run.lost = false;\n  flow.set(\"run\", run);\n  flow.set(\"pendingOrder\", undefined);\n  flow.set(\"lastResult\", undefined);\n} else if (s.state === \"error\") {\n  const p = run || flow.get(\"pendingOrder\");\n  if (p) finish(p.id, \"error\", false, \"Gagal\", \"ESP32 melaporkan error: \" + (s.error || \"tidak diketahui\"));\n} else if (run && s.state === \"done\") {\n  const t = flow.get(\"espTele\") || {};\n  const dist = t.order === run.id && typeof t.err === \"number\" ? t.err : null;\n  const noPump = flow.get(\"pumpedOrder\") !== run.id ? \" Pompa tidak sempat menyala sama sekali.\" : \"\";\n  if (dist === null) finish(run.id, \"done_unknown\", null, \"Selesai, hasil warna tidak diketahui\", \"Ketiga pompa masuk toleransi, tapi data sensor terakhir tidak diterima.\");\n  else if (dist <= DIST_OK) finish(run.id, \"success\", true, \"Berhasil\", \"Warna target tercapai: jarak warna \" + dist.toFixed(1) + \" (batas \" + DIST_OK + \").\" + noPump);\n  else finish(run.id, \"off_target\", false, \"Selesai, tapi warna belum sesuai\", \"Error ketiga pompa sudah masuk toleransi, jadi mixer berhenti. \" + why(t) + \" Jarak warna \" + dist.toFixed(1) + \" (batas \" + DIST_OK + \").\" + noPump);\n} else if (run && s.state === \"offline\") {\n  run.lost = true;\n  flow.set(\"run\", run);\n  // belum final: firmware tetap melanjutkan mixing walau MQTT putus\n  finish(run.id, \"offline\", null, \"Koneksi ESP32 terputus\", \"Belum tentu berhenti: mixer bisa saja masih jalan. Cek langsung alatnya.\", false);\n} else if (run && s.state === \"idle\") {\n  if (s.error === \"stopped\") finish(run.id, \"stopped\", false, \"Dihentikan manual\", \"Perintah STOP diterima sebelum mixing selesai.\");\n  else if (!s.order) finish(run.id, \"restart\", false, \"Gagal\", \"ESP32 restart di tengah mixing (listrik atau reset).\");\n  else finish(run.id, \"unknown\", null, \"Hasil tidak diketahui\", \"Mixer sudah berhenti, tapi laporan akhirnya tidak diterima karena koneksi terputus.\");\n}\n\nconst codes = { offline: 0, idle: 1, mixing: 2, done: 3, error: -1 };\nconst state = String(s.state || \"unknown\");\nconst f = {\n  state: state,\n  state_code: state in codes ? codes[state] : -2,\n  progress: Number(s.progress) || 0,\n  rssi: Number(s.rssi) || 0,\n  order_id: String(s.order || \"\")\n};\n// berat (gram) dari load cell HX711; tidak ada di pesan offline (LWT)\nif (typeof s.weight === \"number\") f.weight = s.weight;\nmsg.payload = [f, { device: String(s.device || \"esp32\") }];\nreturn [msg, resultMsg];",
+    "outputs": 2,
     "timeout": 0,
     "noerr": 0,
     "initialize": "",
@@ -231,7 +231,14 @@
     "wires": [
       [
         "influxStatus"
+      ],
+      [
+        "influxResult"
       ]
+    ],
+    "outputLabels": [
+      "esp_status",
+      "hasil mixing"
     ]
   },
   {
@@ -250,6 +257,24 @@
     "bucket": "",
     "x": 630,
     "y": 280,
+    "wires": []
+  },
+  {
+    "id": "influxResult",
+    "type": "influxdb out",
+    "z": "tab_main",
+    "influxdb": "influx",
+    "name": "results",
+    "measurement": "results",
+    "precision": "",
+    "retentionPolicy": "",
+    "database": "",
+    "precisionV18FluxV20": "ms",
+    "retentionPolicyV18Flux": "",
+    "org": "",
+    "bucket": "",
+    "x": 630,
+    "y": 320,
     "wires": []
   },
   {
@@ -301,7 +326,7 @@
     "type": "function",
     "z": "tab_main",
     "name": "Ambil status terakhir",
-    "func": "msg.payload = flow.get(\"espStatus\") || { state: \"unknown\" };\nreturn msg;",
+    "func": "const s = Object.assign({}, flow.get(\"espStatus\") || { state: \"unknown\" });\nconst t = flow.get(\"espTele\");\nif (t) s.tele = t;   // telemetry terakhir: target, sensor, error & pulsa per pompa, berat\nconst r = flow.get(\"lastResult\");\nif (r) s.result = r;   // hasil mixing terakhir: ok, title, reason\nconst lo = flow.get(\"lastOrder\");\nif (lo) s.lastOrder = lo;   // dipakai tombol \"Lanjutkan campuran\"\nmsg.payload = s;\nreturn msg;",
     "outputs": 1,
     "timeout": 0,
     "noerr": 0,
@@ -331,7 +356,7 @@
     "id": "c4",
     "type": "comment",
     "z": "tab_main",
-    "name": "④ ESP32-S3: telemetry PID & hasil tuning Cohen-Coon",
+    "name": "④ ESP32: telemetry PI per pompa + berat",
     "info": "",
     "x": 230,
     "y": 540,
@@ -363,7 +388,7 @@
     "type": "function",
     "z": "tab_main",
     "name": "Telemetry -> Influx",
-    "func": "// Input: telemetry PID dari ESP32-S3 (colormix/telemetry), tiap 0.5 s saat TRIM\nconst t = msg.payload || {};\nconst f = {};\nfor (const k of [\"tr\",\"tg\",\"tb\",\"yr\",\"yg\",\"yb\",\"mr\",\"mg\",\"mb\",\"ur\",\"ug\",\"ub\",\"err\"]) {\n  if (typeof t[k] === \"number\") f[k] = t[k];\n}\nif (!Object.keys(f).length) return null;\nmsg.payload = [f, { order: String(t.order || \"\"), phase: String(t.phase || \"\") }];\nreturn msg;",
+    "func": "// Input: telemetry ESP32 (colormix/telemetry), tiap >= 0.5 s saat mixing\n// tr/tg/tb = target, mr/mg/mb = RGB sensor, er/eg/eb = error per pompa, ur/ug/ub = pulsa pompa (ms), wt = berat (g), err = jarak warna\nconst t = msg.payload || {};\nconst f = {};\nfor (const k of [\"tr\",\"tg\",\"tb\",\"mr\",\"mg\",\"mb\",\"er\",\"eg\",\"eb\",\"ur\",\"ug\",\"ub\",\"dr\",\"dg\",\"db\",\"wt\",\"err\"]) {\n  if (typeof t[k] === \"number\") f[k] = t[k];\n}\nif (!Object.keys(f).length) return null;\n\nif (f.ur > 0 || f.ug > 0 || f.ub > 0) flow.set(\"pumpedOrder\", String(t.order || \"\"));\n\n// ---------- Pompa sudah menyala tapi warnanya tidak naik? ----------\n// Pigmen menyerap dua channel lainnya, jadi sumbangan tiap pompa bisa dipisah dari perubahan RGB:\n// merah = (turun G + turun B - turun R) / 2, dst. Dinilai tiap kali satu pompa sudah menyala\n// >= MIN_PULSES kali dan >= MIN_DOSE_MS total, supaya noise sensor tidak memicu warning.\nconst MIN_PULSES = 5, MIN_DOSE_MS = 1000, MIN_EFFECT = 3;\nlet warn = [false, false, false];\nif ([\"mr\",\"mg\",\"mb\",\"dr\",\"dg\",\"db\"].every(k => k in f)) {\n  const dose = [f.dr, f.dg, f.db], m = [f.mr, f.mg, f.mb];\n  let c = flow.get(\"pumpCheck\");\n  if (!c || c.order !== t.order || dose.some((d, i) => d < c.dose[i]))\n    c = { order: t.order, dose: [0, 0, 0], warn, ref: dose.map(() => ({ dose: 0, pulses: 0, m })) };\n  dose.forEach((d, i) => {\n    const ref = c.ref[i];\n    if (d > c.dose[i]) ref.pulses++;\n    if (ref.pulses < MIN_PULSES || d - ref.dose < MIN_DOSE_MS) return;\n    const drop = m.map((v, k) => ref.m[k] - v);\n    const effect = (drop[0] + drop[1] + drop[2]) / 2 - drop[i];\n    c.warn[i] = effect < MIN_EFFECT;\n    c.ref[i] = { dose: d, pulses: 0, m };\n  });\n  c.dose = dose;\n  flow.set(\"pumpCheck\", c);\n  warn = c.warn.slice();\n}\n\n// simpan telemetry terakhir untuk /api/status (panel live di halaman scanner)\nflow.set(\"espTele\", Object.assign({}, t, f, { warn, ts: Date.now() }));\nmsg.payload = [f, { order: String(t.order || \"\"), phase: String(t.phase || \"\") }];\nreturn msg;",
     "outputs": 1,
     "timeout": 0,
     "noerr": 0,
@@ -397,266 +422,14 @@
     "wires": []
   },
   {
-    "id": "mqttTune",
-    "type": "mqtt in",
-    "z": "tab_main",
-    "name": "colormix/tune",
-    "topic": "colormix/tune",
-    "qos": "1",
-    "datatype": "json",
-    "broker": "broker",
-    "nl": false,
-    "rap": true,
-    "rh": 0,
-    "inputs": 0,
-    "x": 150,
-    "y": 660,
-    "wires": [
-      [
-        "tuneFn",
-        "dbgTune"
-      ]
-    ]
-  },
-  {
-    "id": "tuneFn",
-    "type": "function",
-    "z": "tab_main",
-    "name": "Hasil Cohen-Coon -> Influx",
-    "func": "// Input: hasil Cohen-Coon / info (colormix/tune)\nconst t = msg.payload || {};\nif (t.type === \"tune\" && t.ok) {\n  flow.set(\"tune_\" + t.pump, t);\n  msg.payload = [{ K: t.K, Kv: t.Kv, tau: t.tau, theta: t.theta, kp: t.kp, Ti: t.Ti, Td: t.Td,\n                   ki: t.ki, kd: t.kd, step_ml: t.ml, vol: t.vol, dy: t.dy }, { pump: String(t.pump) }];\n  return msg;\n}\nreturn null;",
-    "outputs": 1,
-    "timeout": 0,
-    "noerr": 0,
-    "initialize": "",
-    "finalize": "",
-    "libs": [],
-    "x": 400,
-    "y": 660,
-    "wires": [
-      [
-        "influxTune"
-      ]
-    ]
-  },
-  {
-    "id": "influxTune",
-    "type": "influxdb out",
-    "z": "tab_main",
-    "influxdb": "influx",
-    "name": "tuning",
-    "measurement": "tuning",
-    "precision": "",
-    "retentionPolicy": "",
-    "database": "",
-    "precisionV18FluxV20": "ms",
-    "retentionPolicyV18Flux": "",
-    "org": "",
-    "bucket": "",
-    "x": 620,
-    "y": 660,
-    "wires": []
-  },
-  {
-    "id": "dbgTune",
-    "type": "debug",
-    "z": "tab_main",
-    "name": "tune / info",
-    "active": true,
-    "tosidebar": true,
-    "console": false,
-    "tostatus": false,
-    "complete": "payload",
-    "targetType": "msg",
-    "statusVal": "",
-    "statusType": "auto",
-    "x": 380,
-    "y": 700,
-    "wires": []
-  },
-  {
     "id": "c5",
     "type": "comment",
     "z": "tab_main",
-    "name": "⑤ Perintah ke ESP32-S3 (klik tombol kiri)",
+    "name": "⑤ STOP darurat (klik tombol kiri)",
     "info": "",
     "x": 200,
     "y": 780,
     "wires": []
-  },
-  {
-    "id": "injWhite",
-    "type": "inject",
-    "z": "tab_main",
-    "name": "Kalibrasi PUTIH",
-    "props": [
-      {
-        "p": "payload"
-      }
-    ],
-    "repeat": "",
-    "crontab": "",
-    "once": false,
-    "onceDelay": 0.1,
-    "topic": "",
-    "payload": "{\"cmd\":\"calwhite\"}",
-    "payloadType": "json",
-    "x": 170,
-    "y": 820,
-    "wires": [
-      [
-        "mqttCmd"
-      ]
-    ]
-  },
-  {
-    "id": "injBlack",
-    "type": "inject",
-    "z": "tab_main",
-    "name": "Kalibrasi HITAM",
-    "props": [
-      {
-        "p": "payload"
-      }
-    ],
-    "repeat": "",
-    "crontab": "",
-    "once": false,
-    "onceDelay": 0.1,
-    "topic": "",
-    "payload": "{\"cmd\":\"calblack\"}",
-    "payloadType": "json",
-    "x": 170,
-    "y": 860,
-    "wires": [
-      [
-        "mqttCmd"
-      ]
-    ]
-  },
-  {
-    "id": "injTuneR",
-    "type": "inject",
-    "z": "tab_main",
-    "name": "Tune Cohen-Coon MERAH",
-    "props": [
-      {
-        "p": "payload"
-      }
-    ],
-    "repeat": "",
-    "crontab": "",
-    "once": false,
-    "onceDelay": 0.1,
-    "topic": "",
-    "payload": "{\"cmd\":\"tune\",\"pump\":\"red\",\"ml\":5,\"vol\":250,\"ms\":20000}",
-    "payloadType": "json",
-    "x": 170,
-    "y": 900,
-    "wires": [
-      [
-        "mqttCmd"
-      ]
-    ]
-  },
-  {
-    "id": "injTuneG",
-    "type": "inject",
-    "z": "tab_main",
-    "name": "Tune Cohen-Coon HIJAU",
-    "props": [
-      {
-        "p": "payload"
-      }
-    ],
-    "repeat": "",
-    "crontab": "",
-    "once": false,
-    "onceDelay": 0.1,
-    "topic": "",
-    "payload": "{\"cmd\":\"tune\",\"pump\":\"green\",\"ml\":5,\"vol\":250,\"ms\":20000}",
-    "payloadType": "json",
-    "x": 170,
-    "y": 940,
-    "wires": [
-      [
-        "mqttCmd"
-      ]
-    ]
-  },
-  {
-    "id": "injTuneB",
-    "type": "inject",
-    "z": "tab_main",
-    "name": "Tune Cohen-Coon BIRU",
-    "props": [
-      {
-        "p": "payload"
-      }
-    ],
-    "repeat": "",
-    "crontab": "",
-    "once": false,
-    "onceDelay": 0.1,
-    "topic": "",
-    "payload": "{\"cmd\":\"tune\",\"pump\":\"blue\",\"ml\":5,\"vol\":250,\"ms\":20000}",
-    "payloadType": "json",
-    "x": 170,
-    "y": 980,
-    "wires": [
-      [
-        "mqttCmd"
-      ]
-    ]
-  },
-  {
-    "id": "injPrime",
-    "type": "inject",
-    "z": "tab_main",
-    "name": "Prime pompa MERAH 3s",
-    "props": [
-      {
-        "p": "payload"
-      }
-    ],
-    "repeat": "",
-    "crontab": "",
-    "once": false,
-    "onceDelay": 0.1,
-    "topic": "",
-    "payload": "{\"cmd\":\"prime\",\"pump\":\"red\",\"ms\":3000}",
-    "payloadType": "json",
-    "x": 170,
-    "y": 1020,
-    "wires": [
-      [
-        "mqttCmd"
-      ]
-    ]
-  },
-  {
-    "id": "injInfo",
-    "type": "inject",
-    "z": "tab_main",
-    "name": "Info parameter",
-    "props": [
-      {
-        "p": "payload"
-      }
-    ],
-    "repeat": "",
-    "crontab": "",
-    "once": false,
-    "onceDelay": 0.1,
-    "topic": "",
-    "payload": "{\"cmd\":\"info\"}",
-    "payloadType": "json",
-    "x": 170,
-    "y": 1060,
-    "wires": [
-      [
-        "mqttCmd"
-      ]
-    ]
   },
   {
     "id": "injStop",
@@ -676,7 +449,7 @@
     "payload": "{\"cmd\":\"stop\"}",
     "payloadType": "json",
     "x": 170,
-    "y": 1100,
+    "y": 820,
     "wires": [
       [
         "mqttCmd"
@@ -698,7 +471,7 @@
     "expiry": "",
     "broker": "broker",
     "x": 470,
-    "y": 960,
+    "y": 820,
     "wires": []
   },
   {
@@ -723,16 +496,37 @@
     ]
   },
   {
+    "id": "simCmd",
+    "type": "mqtt in",
+    "z": "tab_sim",
+    "name": "colormix/cmd",
+    "topic": "colormix/cmd",
+    "qos": "1",
+    "datatype": "json",
+    "broker": "broker",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 150,
+    "y": 140,
+    "wires": [
+      [
+        "simFn"
+      ]
+    ]
+  },
+  {
     "id": "simFn",
     "type": "function",
     "z": "tab_sim",
     "name": "Simulasi mixing",
-    "func": "// Simulator ESP32: aktifkan tab ini untuk demo tanpa hardware.\nconst o = msg.payload;\nconst steps = [\"red\", \"green\", \"blue\"].filter(k => o.dose && o.dose[k] > 0);\nconst send = (state, progress, step) => node.send({\n  topic: \"colormix/status\",\n  payload: { device: \"esp32-sim\", state, order: o.id, progress, step, rssi: -50 }\n});\nsend(\"mixing\", 0, steps[0] || \"\");\nsteps.forEach((k, i) => setTimeout(() => send(\"mixing\", Math.round((i + 1) / steps.length * 100), k), (i + 1) * 1500));\nsetTimeout(() => send(\"done\", 100, \"\"), (steps.length + 1) * 1500);\nsetTimeout(() => send(\"idle\", 0, \"\"), (steps.length + 3) * 1500);\nreturn null;",
+    "func": "// Simulator ESP32: aktifkan tab ini untuk demo tanpa hardware.\n// Meniru ColorMixerPID.ino: PI per pompa (subtractive), pompa bergantian, berat, telemetry, stop.\n// Jeda antar pompa dipercepat jadi 1 detik (di alat asli 1.5 detik).\nconst DEAD = -1;   // isi 0 / 1 / 2 untuk meniru pompa merah / hijau / biru macet\nconst DEV = \"esp32-sim\", TOL = 7, PIG = [\"red\", \"green\", \"blue\"];\nconst round1 = v => Math.round(v * 10) / 10;\nconst status = (s, state, extra) => node.send({ topic: \"colormix/status\", payload: Object.assign({\n  device: DEV, state, order: s.id, progress: s.progress, step: \"\", weight: round1(s.wt), rssi: -50 }, extra) });\n\nif (msg.topic === \"colormix/cmd\") {\n  if ((msg.payload || {}).cmd !== \"stop\") return null;\n  clearInterval(context.get(\"timer\"));\n  context.set(\"busy\", false);\n  status(context.get(\"sim\") || { id: \"\", progress: 0, wt: 0 }, \"idle\", { error: \"stopped\" });\n  return null;\n}\n\nconst o = msg.payload;\nif (context.get(\"busy\")) return null;\nconst prev = o.cont ? context.get(\"sim\") : null;   // lanjutan: pakai isi wadah terakhir\nconst target = [o.r, o.g, o.b], now = prev ? prev.now : [255, 255, 255], sum = [0, 0, 0];\nconst s = { id: o.id, progress: 0, wt: prev ? prev.wt : 90, now };\nlet start = null, dist = 0, okCount = 0, tick = 0, active = -1, pulse = [0, 0, 0], queue = [], dose = [0, 0, 0], seen = now.slice();\ncontext.set(\"busy\", true);\ncontext.set(\"sim\", s);\nstatus(s, \"mixing\");\n\n// Sama dengan ABSORB dan computePumpErrors() di ino\nconst ABSORB = [[0.27, 1.00, 0.84], [1.00, 0.50, 0.60], [1.00, 0.37, 0.23]];\nconst dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];\nconst pumpErrors = (x) => {\n  const a = [0, 0, 0];\n  for (let n = 0; n < 200; n++) for (let i = 0; i < 3; i++) {\n    let v = dot(ABSORB[i], x);\n    for (let j = 0; j < 3; j++) if (j !== i) v -= dot(ABSORB[i], ABSORB[j]) * a[j];\n    a[i] = Math.max(0, v / dot(ABSORB[i], ABSORB[i]));\n  }\n  return a;\n};\nlet need = [0, 0, 0];\n\nconst readAndPlan = () => {\n  seen = now.map(Math.round);\n  const x = seen.map((v, i) => v - target[i]);\n  need = pumpErrors(x);\n  pulse = need.map((n, i) => {\n    const e = n;\n    if (e <= TOL) { sum[i] = 0; return 0; }\n    sum[i] += e;\n    return Math.round(Math.min(400, Math.max(40, 3 * e + 0.12 * sum[i])));\n  });\n  queue = [0, 1, 2].filter(i => pulse[i] > 0);\n  dist = Math.hypot(...x);\n  if (start === null) start = dist;\n  if (start > 20) s.progress = Math.max(s.progress, Math.min(99, Math.round((start - dist) / (start - 20) * 100)));\n  okCount = queue.length ? 0 : okCount + 1;\n};\n\nconst timer = setInterval(() => {\n  if (tick++ % 2 === 0) {\n    if (!queue.length) readAndPlan();\n    active = queue.length ? queue.shift() : -1;\n    if (active >= 0) dose[active] += pulse[active];\n    if (active >= 0 && active !== DEAD) {   // sekitar 4x lebih cepat dari alat asli\n      s.wt += pulse[active] * 0.008;\n      for (let c = 0; c < 3; c++) now[c] = Math.max(0, now[c] - pulse[active] * 0.06 * ABSORB[active][c]);\n    }\n  }\n  const post = okCount > 2;\n  node.send({ topic: \"colormix/telemetry\", payload: {\n    order: o.id, phase: post ? \"post_mix\" : \"pi_pulse\",\n    tr: o.r, tg: o.g, tb: o.b, mr: seen[0], mg: seen[1], mb: seen[2],\n    er: round1(need[0]), eg: round1(need[1]), eb: round1(need[2]),\n    ur: pulse[0], ug: pulse[1], ub: pulse[2], dr: dose[0], dg: dose[1], db: dose[2], wt: round1(s.wt), err: dist } });\n  if (okCount > 5) {\n    clearInterval(timer);\n    s.progress = 100;\n    status(s, \"done\");\n    setTimeout(() => { if (context.get(\"sim\") === s) { context.set(\"busy\", false); s.progress = 0; status(s, \"idle\"); } }, 3000);\n    return;\n  }\n  status(s, \"mixing\", { step: post ? \"post_mix\" : PIG[active] || \"\" });\n}, 500);\ncontext.set(\"timer\", timer);\nreturn null;",
     "outputs": 1,
     "timeout": 0,
     "noerr": 0,
     "initialize": "",
-    "finalize": "",
+    "finalize": "clearInterval(context.get(\"timer\"));\ncontext.set(\"busy\", false);",
     "libs": [],
     "x": 360,
     "y": 80,
@@ -746,7 +540,7 @@
     "id": "simOut",
     "type": "mqtt out",
     "z": "tab_sim",
-    "name": "colormix/status",
+    "name": "status + telemetry",
     "topic": "",
     "qos": "1",
     "retain": "false",
@@ -758,6 +552,57 @@
     "broker": "broker",
     "x": 570,
     "y": 80,
+    "wires": []
+  },
+  {
+    "id": "httpStop",
+    "type": "http in",
+    "z": "tab_main",
+    "name": "POST /api/stop",
+    "url": "/api/stop",
+    "method": "post",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 150,
+    "y": 500,
+    "wires": [
+      [
+        "stopFn"
+      ]
+    ]
+  },
+  {
+    "id": "stopFn",
+    "type": "function",
+    "z": "tab_main",
+    "name": "Kirim STOP ke ESP32",
+    "func": "// Tombol Stop di halaman scanner -> {\"cmd\":\"stop\"} ke colormix/cmd\nconst res = Object.assign({}, msg, { statusCode: 200, payload: { ok: true } });\nmsg.payload = { cmd: \"stop\" };\nreturn [msg, res];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 380,
+    "y": 500,
+    "wires": [
+      [
+        "mqttCmd"
+      ],
+      [
+        "httpResStop"
+      ]
+    ]
+  },
+  {
+    "id": "httpResStop",
+    "type": "http response",
+    "z": "tab_main",
+    "name": "",
+    "statusCode": "",
+    "headers": {},
+    "x": 590,
+    "y": 500,
     "wires": []
   }
 ]

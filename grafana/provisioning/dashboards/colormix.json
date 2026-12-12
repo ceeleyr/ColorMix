@@ -20,7 +20,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 5
       },
       "datasource": {
@@ -61,11 +61,11 @@
     {
       "id": 2,
       "type": "stat",
-      "title": "Total cat diproduksi",
+      "title": "Order selesai",
       "gridPos": {
-        "x": 4,
+        "x": 3,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 5
       },
       "datasource": {
@@ -77,7 +77,7 @@
           "refId": "A",
           "rawQuery": true,
           "resultFormat": "time_series",
-          "query": "SELECT sum(\"vol\") FROM \"orders\" WHERE $timeFilter"
+          "query": "SELECT count(\"state\") FROM \"esp_status\" WHERE \"state\" = 'done' AND $timeFilter"
         }
       ],
       "options": {
@@ -94,7 +94,6 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "suffix: ml",
           "color": {
             "mode": "fixed",
             "fixedColor": "purple"
@@ -108,9 +107,9 @@
       "type": "stat",
       "title": "Status ESP32",
       "gridPos": {
-        "x": 8,
+        "x": 6,
         "y": 0,
-        "w": 5,
+        "w": 4,
         "h": 5
       },
       "datasource": {
@@ -171,16 +170,6 @@
                   "text": "OFFLINE",
                   "color": "dark-red",
                   "index": 4
-                },
-                "tuning": {
-                  "text": "TUNING",
-                  "color": "purple",
-                  "index": 5
-                },
-                "priming": {
-                  "text": "PRIMING",
-                  "color": "yellow",
-                  "index": 6
                 }
               }
             }
@@ -194,7 +183,7 @@
       "type": "gauge",
       "title": "Progress mixing",
       "gridPos": {
-        "x": 13,
+        "x": 10,
         "y": 0,
         "w": 5,
         "h": 5
@@ -244,13 +233,60 @@
       }
     },
     {
+      "id": 13,
+      "type": "stat",
+      "title": "Total berat",
+      "description": "Berat terakhir dari load cell HX711. Firmware hanya mengukur saat mixing, jadi saat idle ini nilai terakhir.",
+      "gridPos": {
+        "x": 15,
+        "y": 0,
+        "w": 5,
+        "h": 5
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influxdb-colormix"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "resultFormat": "table",
+          "query": "SELECT last(\"weight\") AS \"weight\" FROM \"esp_status\""
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^weight$/",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "massg",
+          "decimals": 1,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
       "id": 5,
       "type": "stat",
       "title": "WiFi RSSI",
       "gridPos": {
-        "x": 18,
+        "x": 20,
         "y": 0,
-        "w": 6,
+        "w": 4,
         "h": 5
       },
       "datasource": {
@@ -303,13 +339,645 @@
       }
     },
     {
+      "id": 14,
+      "type": "timeseries",
+      "title": "PI: error per pompa (garis oranye = toleransi 7)",
+      "description": "Pompa berhenti kalau error-nya <= 7. Mixing selesai kalau ketiganya <= 7 lima kali berturut-turut.",
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influxdb-colormix"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "$col",
+          "query": "SELECT \"er\" AS \"Merah\", \"eg\" AS \"Hijau\", \"eb\" AS \"Biru\" FROM \"color_pid\" WHERE $timeFilter"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 7
+              }
+            ]
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": 5000,
+            "insertNulls": 5000,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Merah"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#E53935"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Hijau"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#43A047"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Biru"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#1E88E5"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "PI: pulsa per pompa (ms)",
+      "description": "Output PI: lama pompa menyala per siklus, 40-400 ms. 0 = pompa diam. Pompa menyala bergantian dengan jeda 1.5 detik.",
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influxdb-colormix"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "$col",
+          "query": "SELECT \"ur\" AS \"Merah\", \"ug\" AS \"Hijau\", \"ub\" AS \"Biru\" FROM \"color_pid\" WHERE $timeFilter"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0,
+          "max": 400,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": 5000,
+            "insertNulls": 5000,
+            "lineInterpolation": "stepAfter"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Merah"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#E53935"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Hijau"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#43A047"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Biru"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#1E88E5"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "RGB: target (putus-putus) vs sensor",
+      "description": "",
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influxdb-colormix"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "$col",
+          "query": "SELECT \"tr\" AS \"Target R\", \"tg\" AS \"Target G\", \"tb\" AS \"Target B\", \"mr\" AS \"Sensor R\", \"mg\" AS \"Sensor G\", \"mb\" AS \"Sensor B\" FROM \"color_pid\" WHERE $timeFilter"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 255,
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": 5000,
+            "insertNulls": 5000
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Target R"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#E53935"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sensor R"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#E53935"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Target G"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#43A047"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sensor G"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#43A047"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Target B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#1E88E5"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sensor B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#1E88E5"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Total berat",
+      "description": "Berat wadah selama mixing (HX711).",
+      "gridPos": {
+        "x": 12,
+        "y": 14,
+        "w": 6,
+        "h": 9
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influxdb-colormix"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "$col",
+          "query": "SELECT \"wt\" AS \"Berat\" FROM \"color_pid\" WHERE $timeFilter"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "massg",
+          "decimals": 1,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": 5000,
+            "insertNulls": 5000
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Berat"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8E7CC3"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Jarak warna ke target",
+      "description": "Jarak Euclidean RGB sensor ke target. Hanya indikator; syarat selesai adalah error per pompa.",
+      "gridPos": {
+        "x": 18,
+        "y": 14,
+        "w": 6,
+        "h": 9
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influxdb-colormix"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "$col",
+          "query": "SELECT \"err\" AS \"Jarak\" FROM \"color_pid\" WHERE $timeFilter"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": 5000,
+            "insertNulls": 5000
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Jarak"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8E7CC3"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 17,
+      "type": "table",
+      "title": "Hasil mixing: berhasil atau tidak, dan kenapa berhenti",
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influxdb-colormix"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "resultFormat": "table",
+          "query": "SELECT \"order_id\" AS \"Order\", \"hasil\" AS \"Hasil\", \"alasan\" AS \"Alasan\", \"dist\" AS \"Jarak warna\", \"weight\" AS \"Berat (g)\", \"duration\" AS \"Durasi (s)\" FROM \"results\" WHERE $timeFilter ORDER BY time DESC LIMIT 50"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Alasan"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 620
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Order terbaru",
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 16,
+        "h": 10
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influxdb-colormix"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "resultFormat": "table",
+          "query": "SELECT \"order_id\" AS \"ID\", \"name\" AS \"Nama\", \"hex\" AS \"HEX\", \"r\" AS \"R\", \"g\" AS \"G\", \"b\" AS \"B\" FROM \"orders\" WHERE $timeFilter ORDER BY time DESC LIMIT 50"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Progress mixing (riwayat)",
+      "gridPos": {
+        "x": 16,
+        "y": 31,
+        "w": 8,
+        "h": 10
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influxdb-colormix"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "resultFormat": "time_series",
+          "alias": "Progress",
+          "query": "SELECT \"progress\" FROM \"esp_status\" WHERE $timeFilter"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "hidden",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 15,
+            "showPoints": "auto"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
       "id": 6,
       "type": "timeseries",
       "title": "Nilai RGB per order",
       "gridPos": {
         "x": 0,
-        "y": 5,
-        "w": 14,
+        "y": 41,
+        "w": 24,
         "h": 9
       },
       "datasource": {
@@ -391,518 +1059,6 @@
             ]
           }
         ]
-      }
-    },
-    {
-      "id": 7,
-      "type": "bargauge",
-      "title": "Pigmen terpakai (ml)",
-      "gridPos": {
-        "x": 14,
-        "y": 5,
-        "w": 10,
-        "h": 9
-      },
-      "datasource": {
-        "type": "influxdb",
-        "uid": "influxdb-colormix"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "rawQuery": true,
-          "resultFormat": "table",
-          "query": "SELECT sum(\"red_ml\") AS \"Merah\", sum(\"green_ml\") AS \"Hijau\", sum(\"blue_ml\") AS \"Biru\" FROM \"orders\" WHERE $timeFilter"
-        }
-      ],
-      "options": {
-        "orientation": "horizontal",
-        "displayMode": "gradient",
-        "showUnfilled": true,
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "suffix: ml",
-          "min": 0,
-          "decimals": 1
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Merah"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#E53935"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Hijau"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#43A047"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Biru"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#1E88E5"
-                }
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "id": 8,
-      "type": "table",
-      "title": "Order terbaru",
-      "gridPos": {
-        "x": 0,
-        "y": 14,
-        "w": 16,
-        "h": 10
-      },
-      "datasource": {
-        "type": "influxdb",
-        "uid": "influxdb-colormix"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "rawQuery": true,
-          "resultFormat": "table",
-          "query": "SELECT \"order_id\" AS \"ID\", \"name\" AS \"Nama\", \"hex\" AS \"HEX\", \"r\" AS \"R\", \"g\" AS \"G\", \"b\" AS \"B\", \"vol\" AS \"Vol (ml)\", \"red_ml\" AS \"Merah (ml)\", \"green_ml\" AS \"Hijau (ml)\", \"blue_ml\" AS \"Biru (ml)\" FROM \"orders\" WHERE $timeFilter ORDER BY time DESC LIMIT 50"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "fieldConfig": {
-        "defaults": {},
-        "overrides": []
-      }
-    },
-    {
-      "id": 9,
-      "type": "timeseries",
-      "title": "Progress mixing (riwayat)",
-      "gridPos": {
-        "x": 16,
-        "y": 14,
-        "w": 8,
-        "h": 10
-      },
-      "datasource": {
-        "type": "influxdb",
-        "uid": "influxdb-colormix"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "rawQuery": true,
-          "resultFormat": "time_series",
-          "alias": "Progress",
-          "query": "SELECT \"progress\" FROM \"esp_status\" WHERE $timeFilter"
-        }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "hidden",
-          "placement": "bottom",
-          "showLegend": false
-        },
-        "tooltip": {
-          "mode": "single"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percent",
-          "min": 0,
-          "max": 100,
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "stepAfter",
-            "fillOpacity": 15,
-            "showPoints": "auto"
-          }
-        },
-        "overrides": []
-      }
-    },
-    {
-      "id": 10,
-      "type": "timeseries",
-      "title": "PID warna: chroma target (putus-putus) vs terukur",
-      "gridPos": {
-        "x": 0,
-        "y": 24,
-        "w": 16,
-        "h": 10
-      },
-      "datasource": {
-        "type": "influxdb",
-        "uid": "influxdb-colormix"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "rawQuery": true,
-          "resultFormat": "time_series",
-          "alias": "$col",
-          "query": "SELECT \"tr\" AS \"Target R\", \"tg\" AS \"Target G\", \"tb\" AS \"Target B\", \"yr\" AS \"Terukur R\", \"yg\" AS \"Terukur G\", \"yb\" AS \"Terukur B\" FROM \"color_pid\" WHERE $timeFilter"
-        }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "min": 0,
-          "max": 1,
-          "decimals": 3,
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "showPoints": "never"
-          }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Target R"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "red"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Terukur R"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "red"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Target G"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "green"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Terukur G"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "green"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Target B"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "blue"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Terukur B"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "blue"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Target R"
-            },
-            "properties": [
-              {
-                "id": "custom.lineStyle",
-                "value": {
-                  "fill": "dash",
-                  "dash": [
-                    10,
-                    10
-                  ]
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Target G"
-            },
-            "properties": [
-              {
-                "id": "custom.lineStyle",
-                "value": {
-                  "fill": "dash",
-                  "dash": [
-                    10,
-                    10
-                  ]
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Target B"
-            },
-            "properties": [
-              {
-                "id": "custom.lineStyle",
-                "value": {
-                  "fill": "dash",
-                  "dash": [
-                    10,
-                    10
-                  ]
-                }
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "id": 11,
-      "type": "timeseries",
-      "title": "Output PID: ml trim per pompa",
-      "gridPos": {
-        "x": 16,
-        "y": 24,
-        "w": 8,
-        "h": 10
-      },
-      "datasource": {
-        "type": "influxdb",
-        "uid": "influxdb-colormix"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "rawQuery": true,
-          "resultFormat": "time_series",
-          "alias": "$col",
-          "query": "SELECT \"ur\" AS \"Merah\", \"ug\" AS \"Hijau\", \"ub\" AS \"Biru\" FROM \"color_pid\" WHERE $timeFilter"
-        },
-        {
-          "refId": "B",
-          "rawQuery": true,
-          "resultFormat": "time_series",
-          "alias": "$col",
-          "query": "SELECT \"err\" AS \"Error\" FROM \"color_pid\" WHERE $timeFilter"
-        }
-      ],
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "suffix: ml",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "stepAfter",
-            "showPoints": "never"
-          }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Merah"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#E53935"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Hijau"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#43A047"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Biru"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#1E88E5"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Error"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "none"
-              },
-              {
-                "id": "custom.axisPlacement",
-                "value": "right"
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "orange"
-                }
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "id": 12,
-      "type": "table",
-      "title": "Hasil tuning Cohen-Coon",
-      "gridPos": {
-        "x": 0,
-        "y": 34,
-        "w": 24,
-        "h": 7
-      },
-      "datasource": {
-        "type": "influxdb",
-        "uid": "influxdb-colormix"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "rawQuery": true,
-          "resultFormat": "table",
-          "query": "SELECT \"K\", \"tau\", \"theta\", \"kp\", \"Ti\", \"Td\", \"ki\", \"kd\", \"step_ml\", \"vol\" FROM \"tuning\" GROUP BY \"pump\" ORDER BY time DESC LIMIT 5"
-        }
-      ],
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "decimals": 4
-        },
-        "overrides": []
       }
     }
   ]

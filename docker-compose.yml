@@ -18,8 +18,8 @@ services:
       - INFLUXDB_HTTP_AUTH_ENABLED=false
     volumes:
       - influx-data:/var/lib/influxdb
-    # no host port: only Node-RED & Grafana (inside docker network) need it.
-    # Uncomment to query from the host:  ports: ["8087:8086"]
+    ports:
+      - "${INFLUX_PORT:-8087}:8086"      # host access (CLI/curl). Node-RED & Grafana use influxdb:8086 internally
     restart: unless-stopped
 
   nodered:
